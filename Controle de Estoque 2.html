@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Controle de Estoque Offline</title>
+<style>
+body { font-family: Arial; margin: 10px; background: #f6f8fa; }
+h1,h2 { text-align: center; color: #333; font-size: 1.5em; }
+.container { display: flex; flex-direction: column; gap: 15px; }
+.formulario, .config { background: #fff; padding: 15px; border-radius: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); }
+label { display: block; margin-top: 10px; font-size: 1em; }
+input, select, button { padding: 10px; border: 1px solid #ccc; border-radius: 8px; width: 100%; margin-top: 5px; font-size: 1em; }
+button { background: #007bff; color: #fff; border: none; cursor: pointer; }
+button:hover { background: #0056b3; }
+.table-container { overflow-x:auto; margin-top: 15px; }
+table { width: 100%; border-collapse: collapse; background: #fff; font-size: 0.9em; }
+th, td { border: 1px solid #ddd; padding: 8px; text-align: center; }
+th { background: #007bff; color: white; }
+.barra { height: 15px; border-radius: 5px; background: #ddd; }
+.nivel { height: 100%; border-radius: 5px; }
+.baixo { background: red; }
+.medio { background: orange; }
+.alto { background: green; }
+canvas { background: #fff; border-radius: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.1); margin-top: 15px; }
+@media (min-width:600px){ .container{ flex-direction: row; flex-wrap: wrap; gap:20px; } .formulario, .config{ flex:1; } }
+</style>
+</head>
+<body>
+
+<h1>💊 Estoque de Medicamentos (Offline)</h1>
+
+<div class="container">
+<div class="config">
+<h2>Configurações</h2>
+<label>Limite de alerta: <input type="number" id="limiteAlerta" value="20"></label>
+<label>Horário de atualização automática: <input type="time" id="horarioAtualizacao"></label>
+<button onclick="salvarConfiguracoes()">Salvar Configurações</button>
+<br><br>
+<label>Exportar todo o estoque/histórico: <button onclick="exportarJSON()">Exportar JSON</button></label>
+<label>Importar JSON: <input type="file" id="importFile"><button onclick="importarJSON()">Importar</button></label>
+</div>
+
+<div class="formulario">
+<h2>Adicionar Medicamento</h2>
+<label>Nome: <input id="nome"></label>
+<label>Quantidade inicial: <input type="number" id="quantidade"></label>
+<label>Saída diária (seg-dom, vírgula): <input id="saida" placeholder="Ex: 20,20,20,20,20,20,20"></label>
+<button onclick="adicionarMedicamento()">Adicionar</button>
+</div>
+</div>
+
+<div class="table-container">
+<table id="tabela">
+<thead>
+<tr><th>Medicamento</th><th>Estoque</th><th>Saída</th><th>Nível</th><th>Ações</th></tr>
+</thead>
+<tbody></tbody>
+</table>
+</div>
+
+<h2>📈 Gráfico Interativo</h2>
+<label>Selecione medicamentos: <select id="filtroMedicamentos" multiple style="width:100%;height:80px;"></select></label>
+<button onclick="gerarGrafico()">Atualizar Gráfico</button>
+<canvas id="grafico" width="800" height="400"></canvas>
+
+<h2>📄 Relatórios</h2>
+<label>Período (dias): <select id="periodoRelatorio">
+<option value="7">7</option>
+<option value="15">15</option>
+<option value="30" selected>30</option>
+</select></label>
+<button onclick="exportarRelatorio()">Gerar PDF</button>
+
+<audio id="alertaSom">
+  <source src="data:audio/mpeg;base64,//uQxAAAAAAAAAAAAAAAAAAAAAA..." type="audio/mpeg">
+</audio>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+// Dados e configuração
+let medicamentos = JSON.parse(localStorage.getItem('medicamentos')) || [];
+let configuracoes = JSON.parse(localStorage.getItem('configuracoes')) || { limiteAlerta: 20, horaAtualizacao: '00:00' };
+let historico = JSON.parse(localStorage.getItem('historico')) || {};
+document.getElementById('limiteAlerta').value = configuracoes.limiteAlerta;
+document.getElementById('horarioAtualizacao').value = configuracoes.horaAtualizacao;
+const alertaSom = document.getElementById('alertaSom');
+
+// Salvar configurações
+function salvarConfiguracoes(){
+  configuracoes.limiteAlerta = parseInt(document.getElementById('limiteAlerta').value);
+  configuracoes.horaAtualizacao = document.getElementById('horarioAtualizacao').value;
+  localStorage.setItem('configuracoes', JSON.stringify(configuracoes));
+  alert('Configurações salvas!');
+}
+
+// CRUD e tabela
+function salvar(){ localStorage.setItem('medicamentos',JSON.stringify(medicamentos)); }
+function atualizarTabela(){
+  const tbody=document.querySelector('#tabela tbody'); tbody.innerHTML=''; 
+  const filtro=document.getElementById('filtroMedicamentos'); filtro.innerHTML=''; 
+  let alerta=false;
+  medicamentos.forEach((m,i)=>{
+    const nivel=m.quantidade<=configuracoes.limiteAlerta?'baixo':(m.quantidade>configuracoes.limiteAlerta*5?'alto':'medio'); 
+    if(nivel==='baixo') alerta=true;
+    const tr=document.createElement('tr'); 
+    tr.innerHTML=`<td>${m.nome}</td><td>${m.quantidade}</td><td>${m.saida.join(',')}</td>
+    <td><div class="barra"><div class="nivel ${nivel}" style="width:${Math.min(m.quantidade/10,100)}%"></div></div></td>
+    <td><button onclick="editar(${i})">✏️</button><button onclick="repor(${i})">➕</button><button onclick="remover(${i})">🗑️</button></td>`;
+    tbody.appendChild(tr);
+    const option=document.createElement('option'); option.value=m.nome; option.text=m.nome; filtro.appendChild(option);
+  });
+  if(alerta) alertaSom.play();
+}
+function adicionarMedicamento(){ 
+  const nome=document.getElementById('nome').value; 
+  const quantidade=parseInt(document.getElementById('quantidade').value); 
+  const saida=document.getElementById('saida').value.split(',').map(n=>parseInt(n.trim())); 
+  if(!nome||!quantidade||saida.length!==7) return alert('Preencha corretamente'); 
+  medicamentos.push({nome,quantidade,saida}); salvar(); atualizarTabela();
+}
+function editar(i){ 
+  const novoQtd=prompt('Nova quantidade:',medicamentos[i].quantidade); 
+  const novaSaida=prompt('Saídas semanais (7 números vírgula):',medicamentos[i].saida.join(',')); 
+  if(novoQtd!==null&&novaSaida!==null){medicamentos[i].quantidade=parseInt(novoQtd); medicamentos[i].saida=novaSaida.split(',').map(n=>parseInt(n.trim())); salvar(); atualizarTabela();}
+}
+function repor(i){ 
+  const adicional=prompt('Adicionar comprimidos?',0); if(adicional&&!isNaN(adicional)){ medicamentos[i].quantidade+=parseInt(adicional); salvar(); atualizarTabela();}
+}
+function remover(i){ if(confirm('Remover?')){ medicamentos.splice(i,1); salvar(); atualizarTabela();}}
+
+// Histórico diário
+function atualizarEstoqueDiario(){
+  const hoje=new Date().toISOString().slice(0,10);
+  if(!historico[hoje]) historico[hoje]={};
+  const diaSemana=new Date().getDay();
+  medicamentos.forEach(m=>{ 
+    const saidaDia=m.saida[diaSemana===0?6:diaSemana-1]; 
+    m.quantidade=Math.max(0,m.quantidade-saidaDia); 
+    if(!historico[hoje][m.nome]) historico[hoje][m.nome]=0; 
+    historico[hoje][m.nome]+=saidaDia;
+  });
+  localStorage.setItem('historico',JSON.stringify(historico)); salvar(); atualizarTabela();
+}
+
+// Atualização automática
+function verificarAtualizacaoAutomatica() {
+  const agora = new Date();
+  const [hora, minuto] = configuracoes.horaAtualizacao.split(':').map(Number);
+  const hojeStr = agora.toLocaleDateString();
+  const ultimaAtualizacao = localStorage.getItem('ultimaAtualizacao');
+  if(ultimaAtualizacao !== hojeStr){
+    if(agora.getHours() > hora || (agora.getHours() === hora && agora.getMinutes() >= minuto)){
+      atualizarEstoqueDiario();
+      localStorage.setItem('ultimaAtualizacao', hojeStr);
+    }
+  }
+}
+
+// Gráfico
+let chart;
+function gerarGrafico(){
+  const filtro=Array.from(document.getElementById('filtroMedicamentos').selectedOptions).map(o=>o.value);
+  const labels=Object.keys(historico).sort();
+  const datasets=medicamentos.filter(m=>filtro.includes(m.nome)).map(m=>({label:m.nome,data:labels.map(d=>historico[d]?.[m.nome]||0),borderColor:'#'+Math.floor(Math.random()*16777215).toString(16),fill:false}));
+  if(chart) chart.destroy(); 
+  const ctx=document.getElementById('grafico').getContext('2d'); 
+  chart=new Chart(ctx,{type:'line',data:{labels,datasets},options:{responsive:true,plugins:{legend:{position:'top'}}}});
+}
+
+// Relatórios PDF
+function exportarRelatorio(){
+  const { jsPDF }=window.jspdf; 
+  const doc=new jsPDF();
+  const periodo=parseInt(document.getElementById('periodoRelatorio').value);
+  const hoje=new Date(); const datas=[];
+  for(let i=periodo-1;i>=0;i--){ const d=new Date(hoje); d.setDate(d.getDate()-i); datas.push(d.toISOString().slice(0,10)); }
+  const filtro=Array.from(document.getElementById('filtroMedicamentos').selectedOptions).map(o=>o.value);
+  doc.text('Relatório Personalizado',10,10); let y=20;
+  datas.forEach(data=>{ doc.text(data,10,y); y+=6; medicamentos.filter(m=>filtro.includes(m.nome)).forEach(m=>{ const consumo=historico[data]?.[m.nome]||0; doc.text(`  ${m.nome}: ${consumo} unidades`,12,y); y+=6;}); });
+  doc.save('relatorio_custom.pdf');
+}
+
+// Export/Import JSON
+function exportarJSON(){ const data={medicamentos,historico,configuracoes}; const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='estoque_backup.json'; a.click(); URL.revokeObjectURL(url);}
+function importarJSON(){ const file=document.getElementById('importFile').files[0]; if(!file) return alert('Selecione um arquivo'); const reader=new FileReader(); reader.onload=function(e){ const data=JSON.parse(e.target.result); medicamentos=data.medicamentos||[]; historico=data.historico||{}; configuracoes=data.configuracoes||configuracoes; localStorage.setItem('medicamentos',JSON.stringify(medicamentos)); localStorage.setItem('historico',JSON.stringify(historico)); localStorage.setItem('configuracoes',JSON.stringify(configuracoes)); document.getElementById('limiteAlerta').value=configuracoes.limiteAlerta; document.getElementById('horarioAtualizacao').value=configuracoes.horaAtualizacao; atualizarTabela(); gerarGrafico(); alert('Importação concluída!'); }; reader.readAsText(file);
+}
+
+// Inicialização
+verificarAtualizacaoAutomatica();
+atualizarTabela(); 
+gerarGrafico();
+</script>
+</body>
+</html>
